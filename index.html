@@ -50,6 +50,7 @@
       <div class="slot" id="slotS"><small>② Serial Number</small><b id="vS">—</b></div>
     </div>
     <label class="chk"><input type="checkbox" id="optNew"> Agar Asset ID sheet mein na ho to nayi row banao</label>
+    <label class="chk"><input type="checkbox" id="optStrict" checked> Sirf S/N (NXHPWSJ…) barcode qabool karo, SNID wagera ignore</label>
     <label class="chk"><input type="checkbox" id="optDef" checked> Khali Brand/Model/Location wagera auto-fill karo</label>
     <div class="row"><input type="text" id="box" placeholder="BOX No. (optional)" inputmode="numeric" style="max-width:170px">
       <button class="sec" id="btnReset">Reset</button></div>
@@ -67,7 +68,7 @@
       <input type="range" id="zoom" min="1" max="4" step="0.1" value="1">
       <div class="row"><button class="sec" data-z="1">1x</button><button class="sec" data-z="2">2x</button><button class="sec" data-z="3">3x</button><button class="sec" data-z="4">Max</button></div>
     </div>
-    <p class="count" id="tip" style="display:none">Tip: barcode ko 10–20 cm door rakhein, zoom barhayein, light on rakhein, aur barcode poora kaan ki lakeer (box) ke andar rakhein.</p>
+    <p class="count" id="tip" style="display:none">Tip: phone ko ghuma kar barcode ko aarha (horizontal) rakhein. Sirf upar wala S/N barcode box ke beech mein laayen (neeche SNID barcode box se bahar rakhein), 10–20 cm door se, zoom aur light ke saath.</p>
     <p class="count">USB / Bluetooth scanner ho to neeche box mein click karke seedha scan karein — Enter khud aa jata hai.</p>
     <input type="text" id="manual" placeholder="Yahan scan karein ya type karke Enter dabayein" autocomplete="off" autofocus>
   </div>
@@ -80,7 +81,7 @@
   <div class="card">
     <small class="count">Apps Script URL (sirf pehli baar):</small>
     <input type="text" id="api" placeholder="https://script.google.com/macros/s/.../exec" style="font-size:13px">
-    <div class="row"><button class="sec" id="btnSaveApi">Save URL</button></div>
+    <div class="row"><button class="sec" id="btnSaveApi">Save URL</button><button class="sec" id="btnTest">Test connection</button></div>
   </div>
 </main>
 
@@ -108,12 +109,24 @@ $('btnReset').onclick = () => { reset(); msg('Reset', 'info'); };
 
 // Asset IDs look like GIGA110281; anything else is treated as the serial number
 const isAsset = v => /^GIGA\d+$/i.test(v);
+// Real S/N on the label: NXHPWSJ00103833574 7611 style (starts NXHPWSJ, ~22 chars). SNID (numeric) must be ignored.
+const isSerial = v => $('optStrict').checked ? /^NXHPWSJ[0-9A-Z]{12,}$/i.test(v) : true;
 
 async function call(payload) {
   if (!API) throw new Error('Pehle neeche Apps Script URL save karein');
-  const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(payload) });
-  return r.json();
+  const q = new URLSearchParams({ action: 'save', asset: payload.asset, serial: payload.serial, box: payload.box || '',
+    allowNew: payload.allowNew ? '1' : '0', fillDefaults: payload.fillDefaults ? '1' : '0', force: payload.force ? '1' : '0' });
+  const r = await fetch(API + (API.includes('?') ? '&' : '?') + q.toString());
+  const t = await r.text();
+  try { return JSON.parse(t); } catch (e) { throw new Error('Server ne JSON nahi diya (deployment "Anyone" access aur /exec URL check karein): ' + t.slice(0, 80)); }
 }
+$('btnTest').onclick = async () => {
+  if (!API) return msg('Pehle URL save karein', 'err');
+  msg('Test ho raha hai…', 'info');
+  try { const r = await fetch(API + (API.includes('?') ? '&' : '?') + 'action=lookup&asset=GIGA110306'); const j = JSON.parse(await r.text());
+    msg(j.ok ? '✅ Connection theek hai (sheet se jawab aaya)' : '❌ ' + JSON.stringify(j), j.ok ? 'ok' : 'err'); }
+  catch (e) { msg('❌ Connection fail: ' + e.message, 'err'); }
+};
 
 async function handleScan(raw) {
   const v = String(raw || '').trim().toUpperCase();
@@ -122,7 +135,9 @@ async function handleScan(raw) {
   if (v === st.last && now - st.lastT < 2500) return; // camera repeat guard
   st.last = v; st.lastT = now;
 
-  if (isAsset(v)) st.asset = v; else st.serial = v;
+  if (isAsset(v)) st.asset = v;
+  else if (isSerial(v)) st.serial = v;
+  else { msg('⏭️ Ignore kiya: ' + v + ' (yeh S/N nahi hai — sirf upar wala S/N barcode chahiye)', 'warn'); return; }
   beep(true); render();
   if (st.asset && st.serial) await save(false);
   else msg(st.asset ? 'Asset ID mil gayi — ab Serial Number scan karein' : 'Serial mil gaya — ab Asset ID (GIGA…) scan karein', 'info');
@@ -173,7 +188,7 @@ $('btnCam').onclick = async () => {
       { facingMode: 'environment' },
       { fps: 15, aspectRatio: 1.7778,
         videoConstraints: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 }, advanced: [{ focusMode: 'continuous' }] },
-        qrbox: (w, h) => ({ width: Math.floor(w * 0.92), height: Math.floor(h * 0.45) }) },
+        qrbox: (w, h) => ({ width: Math.floor(w * 0.92), height: Math.floor(h * 0.30) }) },
       t => handleScan(t), () => {});
     $('btnCam').style.display = 'none'; $('btnStop').style.display = ''; $('tip').style.display = '';
     try {
