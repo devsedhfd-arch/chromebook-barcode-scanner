@@ -154,7 +154,10 @@ async function save(force) {
   st.busy = true; msg('Save ho raha hai…', 'info');
   try {
     const res = await call({ asset: st.asset, serial: st.serial, box: $('box').value, allowNew: $('optNew').checked, fillDefaults: $('optDef').checked, force });
-    if (res.ok) {
+    if (res.ok && !res.row) {
+      beep(false);
+      msg('❌ Save nahi hua: Apps Script ka PURANA version chal raha hai. Naya Code.gs paste karke Deploy → Manage deployments → ✏️ → New version → Deploy karein.', 'err');
+    } else if (res.ok) {
       st.done++; beep(true);
       msg(`✅ Save: ${st.asset} → ${st.serial} (row ${res.row}${res.created ? ', nayi' : ''})`, 'ok');
       const li = document.createElement('li');
