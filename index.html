@@ -16,8 +16,12 @@
   .slot{border:2px dashed #c4cbd3;border-radius:10px;padding:10px;min-height:76px}
   .slot.full{border:2px solid var(--ok);background:#e8f5ec}
   .slot small{color:var(--mut);display:block;margin-bottom:4px}
-  .slot b{word-break:break-all;font-size:15px}
+  .slot b{word-break:break-all;font-size:22px;font-family:ui-monospace,Consolas,monospace;letter-spacing:.5px;line-height:1.25;display:block}
   #reader{width:100%;border-radius:10px;overflow:hidden;background:#000;min-height:0}
+  #reader video{width:100%!important;object-fit:cover}
+  #zoomBox{display:none;margin-top:10px}
+  #zoomBox input[type=range]{width:100%;height:36px}
+  #zoomBox .zl{display:flex;justify-content:space-between;font-size:14px;font-weight:600}
   input[type=text]{width:100%;padding:12px;font-size:17px;border:2px solid #c4cbd3;border-radius:10px}
   input[type=text]:focus{border-color:var(--pri);outline:none}
   button{border:0;border-radius:10px;padding:11px 14px;font-size:15px;background:var(--pri);color:#fff;cursor:pointer}
@@ -56,7 +60,14 @@
     <div class="row">
       <button id="btnCam">📷 Camera scan shuru</button>
       <button class="sec" id="btnStop" style="display:none">Camera band</button>
+      <button class="sec" id="btnTorch" style="display:none">🔦 Light</button>
     </div>
+    <div id="zoomBox">
+      <div class="zl"><span>🔍 Zoom (chhota serial bada karein)</span><span id="zv">1x</span></div>
+      <input type="range" id="zoom" min="1" max="4" step="0.1" value="1">
+      <div class="row"><button class="sec" data-z="1">1x</button><button class="sec" data-z="2">2x</button><button class="sec" data-z="3">3x</button><button class="sec" data-z="4">Max</button></div>
+    </div>
+    <p class="count" id="tip" style="display:none">Tip: barcode ko 10–20 cm door rakhein, zoom barhayein, light on rakhein, aur barcode poora kaan ki lakeer (box) ke andar rakhein.</p>
     <p class="count">USB / Bluetooth scanner ho to neeche box mein click karke seedha scan karein — Enter khud aa jata hai.</p>
     <input type="text" id="manual" placeholder="Yahan scan karein ya type karke Enter dabayein" autocomplete="off" autofocus>
   </div>
@@ -142,15 +153,45 @@ async function save(force) {
 $('manual').addEventListener('keydown', e => { if (e.key === 'Enter') { handleScan(e.target.value); e.target.value = ''; } });
 
 // camera
-let qr = null;
+let qr = null, zoomF = null, torchF = null, torchOn = false;
+function setZoom(v) { $('zoom').value = v; $('zv').textContent = (+v).toFixed(1) + 'x'; if (zoomF) zoomF.apply(+v).catch(() => {}); }
+$('zoom').oninput = e => setZoom(e.target.value);
+document.querySelectorAll('[data-z]').forEach(b => b.onclick = () => {
+  const z = $('zoom'), mx = +z.max, mn = +z.min, t = +b.dataset.z;
+  setZoom(t === 4 ? mx : Math.min(Math.max(t, mn), mx));
+});
+$('btnTorch').onclick = async () => { torchOn = !torchOn; try { await torchF.apply(torchOn); } catch (e) { torchOn = !torchOn; } };
+
 $('btnCam').onclick = async () => {
   try {
-    qr = new Html5Qrcode('reader', { experimentalFeatures: { useBarCodeDetectorIfSupported: true } });
-    await qr.start({ facingMode: 'environment' }, { fps: 12, qrbox: (w, h) => ({ width: Math.min(w - 20, 340), height: 130 }) }, t => handleScan(t), () => {});
-    $('btnCam').style.display = 'none'; $('btnStop').style.display = '';
+    qr = new Html5Qrcode('reader', {
+      formatsToSupport: [Html5QrcodeSupportedFormats.CODE_128, Html5QrcodeSupportedFormats.CODE_39, Html5QrcodeSupportedFormats.CODE_93,
+        Html5QrcodeSupportedFormats.EAN_13, Html5QrcodeSupportedFormats.EAN_8, Html5QrcodeSupportedFormats.ITF, Html5QrcodeSupportedFormats.QR_CODE, Html5QrcodeSupportedFormats.DATA_MATRIX],
+      experimentalFeatures: { useBarCodeDetectorIfSupported: true }
+    });
+    await qr.start(
+      { facingMode: 'environment' },
+      { fps: 15, aspectRatio: 1.7778,
+        videoConstraints: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 }, advanced: [{ focusMode: 'continuous' }] },
+        qrbox: (w, h) => ({ width: Math.floor(w * 0.92), height: Math.floor(h * 0.45) }) },
+      t => handleScan(t), () => {});
+    $('btnCam').style.display = 'none'; $('btnStop').style.display = ''; $('tip').style.display = '';
+    try {
+      const cap = qr.getRunningTrackCameraCapabilities();
+      zoomF = cap.zoomFeature(); torchF = cap.torchFeature();
+      if (zoomF.isSupported()) {
+        const z = $('zoom'); z.min = zoomF.min(); z.max = zoomF.max(); z.step = zoomF.step() || 0.1;
+        $('zoomBox').style.display = 'block';
+        setZoom(Math.min(Math.max(2, zoomF.min()), zoomF.max())); // start at 2x for small serial stickers
+      }
+      if (torchF.isSupported()) $('btnTorch').style.display = '';
+    } catch (e) {}
   } catch (e) { msg('Camera nahi khula: ' + e + ' (HTTPS page aur camera permission zaroori hai)', 'err'); }
 };
-$('btnStop').onclick = async () => { await qr.stop(); qr.clear(); $('btnStop').style.display = 'none'; $('btnCam').style.display = ''; };
+$('btnStop').onclick = async () => {
+  await qr.stop(); qr.clear(); zoomF = torchF = null; torchOn = false;
+  ['btnStop', 'btnTorch', 'zoomBox', 'tip'].forEach(i => $(i).style.display = 'none'); $('btnCam').style.display = '';
+};
 render();
 </script>
 </body>
