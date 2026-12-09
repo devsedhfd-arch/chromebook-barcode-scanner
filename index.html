@@ -57,6 +57,13 @@
   </div>
 
   <div class="card">
+    <button id="btnPhoto" style="width:100%;font-size:18px;padding:16px">📸 Photo se scan (asaan, tajwez-shuda)</button>
+    <input type="file" id="photoIn" accept="image/*" capture="environment" hidden>
+    <p class="count">Phone ki camera khulegi. Label ki saaf photo lein (S/N barcode aur likha hua S/N dono nazar aayein). Page khud S/N dhoond lega, photo ghumi hui ho tab bhi.</p>
+    <div id="tmpReader" style="display:none"></div>
+  </div>
+
+  <div class="card">
     <div id="reader"></div>
     <div class="row">
       <button id="btnCam">📷 Camera scan shuru</button>
@@ -206,6 +213,79 @@ $('btnCam').onclick = async () => {
 $('btnStop').onclick = async () => {
   await qr.stop(); qr.clear(); zoomF = torchF = null; torchOn = false;
   ['btnStop', 'btnTorch', 'zoomBox', 'tip'].forEach(i => $(i).style.display = 'none'); $('btnCam').style.display = '';
+};
+
+// ---------- Photo mode: full-resolution still, rotations + bands, then OCR fallback ----------
+const loadImg = f => new Promise((res, rej) => { const u = URL.createObjectURL(f), i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = u; });
+function toCanvas(img, rot, maxSide) {
+  const s = Math.min(3, maxSide / Math.max(img.naturalWidth, img.naturalHeight)); // small photos are upscaled (up to 3x)
+  const w = Math.round(img.naturalWidth * s), h = Math.round(img.naturalHeight * s), swap = rot % 180 !== 0;
+  const c = document.createElement('canvas'); c.width = swap ? h : w; c.height = swap ? w : h;
+  const x = c.getContext('2d'); x.translate(c.width / 2, c.height / 2); x.rotate(rot * Math.PI / 180); x.drawImage(img, -w / 2, -h / 2, w, h);
+  return c;
+}
+function cropC(c, y0, y1) { const o = document.createElement('canvas'); o.width = c.width; o.height = Math.round(c.height * (y1 - y0));
+  o.getContext('2d').drawImage(c, 0, Math.round(c.height * y0), c.width, o.height, 0, 0, o.width, o.height); return o; }
+const c2file = c => new Promise(r => c.toBlob(b => r(new File([b], 'x.jpg', { type: 'image/jpeg' })), 'image/jpeg', 0.92));
+const relevant = v => isAsset(v) || isSerial(v);
+
+async function decodePhoto(img) {
+  const hits = new Set(), take = v => { v = String(v || '').trim().toUpperCase(); if (relevant(v)) hits.add(v); };
+  const gotSerial = () => [...hits].some(v => !isAsset(v));
+  if ('BarcodeDetector' in window) {
+    try {
+      const sup = await BarcodeDetector.getSupportedFormats();
+      const det = new BarcodeDetector({ formats: ['code_128', 'code_39', 'code_93', 'ean_13', 'ean_8', 'itf', 'qr_code', 'data_matrix'].filter(f => sup.includes(f)) });
+      for (const rot of [0, 90]) for (const T of [3200, 2000]) { (await det.detect(toCanvas(img, rot, T))).forEach(b => take(b.rawValue)); if (gotSerial()) break; }
+    } catch (e) {}
+  }
+  if (!gotSerial()) {
+    const sf = new Html5Qrcode('tmpReader');
+    outer: for (const rot of [0, 90]) {
+      for (const T of [3200, 2200, 1600, 2600]) {
+        const base = toCanvas(img, rot, T);
+        const parts = T === 2600 ? [[0, 1], [0, .45], [.275, .725], [.55, 1]] : [[0, 1]];
+        for (const [a, b] of parts) {
+          try { take(await sf.scanFile(await c2file(a === 0 && b === 1 ? base : cropC(base, a, b)), false)); } catch (e) {}
+          if (gotSerial()) break outer;
+        }
+      }
+    }
+  }
+  return [...hits];
+}
+
+async function ocrPhoto(img) {
+  msg('Barcode nahi mila — likhe hue S/N ko OCR se parh raha hoon (10–30 second)…', 'info');
+  if (!window.Tesseract) await new Promise((r, j) => { const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js'; s.onload = r; s.onerror = () => j(new Error('OCR load nahi hua (internet check karein)')); document.head.appendChild(s); });
+  const worker = await Tesseract.createWorker('eng');
+  try {
+    for (const rot of [0, 90, 270, 180]) {
+      const { data: { text } } = await worker.recognize(toCanvas(img, rot, 1800));
+      const t = text.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const m = t.match(/NXHPWSJ[0-9A-Z]{15}/);
+      if (m) { const tail = m[0].slice(7).replace(/O/g, '0').replace(/I/g, '1').replace(/S/g, '5'); return 'NXHPWSJ' + tail; }
+      const g = t.match(/GIGA\d{6}/); if (g) return g[0];
+    }
+  } finally { worker.terminate(); }
+  return '';
+}
+
+$('btnPhoto').onclick = () => $('photoIn').click();
+$('photoIn').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  msg('Photo parh raha hoon…', 'info');
+  try {
+    const img = await loadImg(f);
+    let codes = await decodePhoto(img);
+    if (!codes.length) {
+      const o = await ocrPhoto(img);
+      if (o) { const v = prompt('Text se yeh mila. Photo se milakar check/theek karein:', o); if (v) codes = [v.trim().toUpperCase()]; }
+    }
+    if (!codes.length) { beep(false); return msg('❌ Photo mein S/N nahi mila. Dobara qareeb se, roshni mein, label seedha rakh kar photo lein.', 'err'); }
+    st.last = ''; // allow same code again
+    for (const v of codes.sort((a, b) => (isAsset(b) ? 1 : 0) - (isAsset(a) ? 1 : 0))) { await handleScan(v); st.last = ''; }
+  } catch (err) { beep(false); msg('❌ ' + err.message, 'err'); }
 };
 render();
 </script>
