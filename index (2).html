@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="ur">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chrome Book Barcode Scanner</title>
+<style>
+  :root{--bg:#f4f6f8;--card:#fff;--ink:#1b2430;--mut:#6b7684;--pri:#1a73e8;--ok:#188038;--bad:#c5221f;--warn:#b06000}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+  header{background:var(--pri);color:#fff;padding:12px 16px;display:flex;justify-content:space-between;align-items:center}
+  header h1{font-size:17px;margin:0}
+  main{max-width:560px;margin:0 auto;padding:12px}
+  .card{background:var(--card);border-radius:12px;padding:14px;margin-bottom:12px;box-shadow:0 1px 3px #0002}
+  .slots{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .slot{border:2px dashed #c4cbd3;border-radius:10px;padding:10px;min-height:76px}
+  .slot.full{border:2px solid var(--ok);background:#e8f5ec}
+  .slot small{color:var(--mut);display:block;margin-bottom:4px}
+  .slot b{word-break:break-all;font-size:15px}
+  #reader{width:100%;border-radius:10px;overflow:hidden;background:#000;min-height:0}
+  input[type=text]{width:100%;padding:12px;font-size:17px;border:2px solid #c4cbd3;border-radius:10px}
+  input[type=text]:focus{border-color:var(--pri);outline:none}
+  button{border:0;border-radius:10px;padding:11px 14px;font-size:15px;background:var(--pri);color:#fff;cursor:pointer}
+  button.sec{background:#e3e8ee;color:var(--ink)}
+  .row{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+  label.chk{display:flex;gap:6px;align-items:center;font-size:14px;margin-top:8px}
+  #status{padding:12px;border-radius:10px;font-weight:600;display:none;margin-bottom:12px}
+  #status.ok{display:block;background:#e6f4ea;color:var(--ok)}
+  #status.err{display:block;background:#fce8e6;color:var(--bad)}
+  #status.warn{display:block;background:#fef7e0;color:var(--warn)}
+  #status.info{display:block;background:#e8f0fe;color:var(--pri)}
+  ul{list-style:none;padding:0;margin:0;font-size:14px}
+  li{padding:6px 0;border-bottom:1px solid #eef0f3;display:flex;justify-content:space-between;gap:8px}
+  li span:last-child{color:var(--mut);white-space:nowrap}
+  .count{font-size:13px;color:var(--mut)}
+</style>
+</head>
+<body>
+<header><h1>📦 Chrome Book Scanner</h1><span class="count" id="cnt" style="color:#fff"></span></header>
+<main>
+  <div id="status"></div>
+
+  <div class="card">
+    <div class="slots">
+      <div class="slot" id="slotA"><small>① Asset ID (GIGA…)</small><b id="vA">—</b></div>
+      <div class="slot" id="slotS"><small>② Serial Number</small><b id="vS">—</b></div>
+    </div>
+    <label class="chk"><input type="checkbox" id="optNew"> Agar Asset ID sheet mein na ho to nayi row banao</label>
+    <label class="chk"><input type="checkbox" id="optDef" checked> Khali Brand/Model/Location wagera auto-fill karo</label>
+    <div class="row"><input type="text" id="box" placeholder="BOX No. (optional)" inputmode="numeric" style="max-width:170px">
+      <button class="sec" id="btnReset">Reset</button></div>
+  </div>
+
+  <div class="card">
+    <div id="reader"></div>
+    <div class="row">
+      <button id="btnCam">📷 Camera scan shuru</button>
+      <button class="sec" id="btnStop" style="display:none">Camera band</button>
+    </div>
+    <p class="count">USB / Bluetooth scanner ho to neeche box mein click karke seedha scan karein — Enter khud aa jata hai.</p>
+    <input type="text" id="manual" placeholder="Yahan scan karein ya type karke Enter dabayein" autocomplete="off" autofocus>
+  </div>
+
+  <div class="card">
+    <b>Aaj ki scans</b>
+    <ul id="log"></ul>
+  </div>
+
+  <div class="card">
+    <small class="count">Apps Script URL (sirf pehli baar):</small>
+    <input type="text" id="api" placeholder="https://script.google.com/macros/s/.../exec" style="font-size:13px">
+    <div class="row"><button class="sec" id="btnSaveApi">Save URL</button></div>
+  </div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const st = { asset: '', serial: '', busy: false, last: '', lastT: 0, done: 0 };
+let API = localStorage.getItem('api') || (new URLSearchParams(location.search).get('api') || '');
+$('api').value = API;
+$('btnSaveApi').onclick = () => { API = $('api').value.trim(); localStorage.setItem('api', API); msg('URL save ho gaya', 'ok'); };
+
+function msg(t, cls) { const s = $('status'); s.className = cls; s.textContent = t; }
+function beep(ok) {
+  try { const c = new (window.AudioContext || webkitAudioContext)(), o = c.createOscillator(); o.frequency.value = ok ? 880 : 220;
+    o.connect(c.destination); o.start(); setTimeout(() => o.stop(), ok ? 120 : 350); } catch (e) {}
+  if (navigator.vibrate) navigator.vibrate(ok ? 60 : [120, 60, 120]);
+}
+function render() {
+  $('vA').textContent = st.asset || '—'; $('vS').textContent = st.serial || '—';
+  $('slotA').classList.toggle('full', !!st.asset); $('slotS').classList.toggle('full', !!st.serial);
+  $('cnt').textContent = st.done ? st.done + ' save' : '';
+}
+function reset() { st.asset = st.serial = ''; render(); $('manual').focus(); }
+$('btnReset').onclick = () => { reset(); msg('Reset', 'info'); };
+
+// Asset IDs look like GIGA110281; anything else is treated as the serial number
+const isAsset = v => /^GIGA\d+$/i.test(v);
+
+async function call(payload) {
+  if (!API) throw new Error('Pehle neeche Apps Script URL save karein');
+  const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(payload) });
+  return r.json();
+}
+
+async function handleScan(raw) {
+  const v = String(raw || '').trim().toUpperCase();
+  if (!v || st.busy) return;
+  const now = Date.now();
+  if (v === st.last && now - st.lastT < 2500) return; // camera repeat guard
+  st.last = v; st.lastT = now;
+
+  if (isAsset(v)) st.asset = v; else st.serial = v;
+  beep(true); render();
+  if (st.asset && st.serial) await save(false);
+  else msg(st.asset ? 'Asset ID mil gayi — ab Serial Number scan karein' : 'Serial mil gaya — ab Asset ID (GIGA…) scan karein', 'info');
+}
+
+async function save(force) {
+  st.busy = true; msg('Save ho raha hai…', 'info');
+  try {
+    const res = await call({ asset: st.asset, serial: st.serial, box: $('box').value, allowNew: $('optNew').checked, fillDefaults: $('optDef').checked, force });
+    if (res.ok) {
+      st.done++; beep(true);
+      msg(`✅ Save: ${st.asset} → ${st.serial} (row ${res.row}${res.created ? ', nayi' : ''})`, 'ok');
+      const li = document.createElement('li');
+      li.innerHTML = `<span>${st.asset} · ${st.serial}</span><span>${new Date().toLocaleTimeString()}</span>`;
+      $('log').prepend(li);
+      st.asset = st.serial = ''; render();
+    } else if (res.conflict) {
+      beep(false);
+      if (res.conflict === 'new_asset') msg('⚠️ ' + res.error + ' — "nayi row banao" tick karke dobara scan karein', 'warn');
+      else if (confirm(res.error + '\n\nPhir bhi save karein?')) { st.busy = false; return save(true); }
+      else msg('Save cancel kiya', 'warn');
+    } else { beep(false); msg('❌ ' + res.error, 'err'); }
+  } catch (e) { beep(false); msg('❌ ' + e.message, 'err'); }
+  st.busy = false; $('manual').focus();
+}
+
+// keyboard-wedge / manual input
+$('manual').addEventListener('keydown', e => { if (e.key === 'Enter') { handleScan(e.target.value); e.target.value = ''; } });
+
+// camera
+let qr = null;
+$('btnCam').onclick = async () => {
+  try {
+    qr = new Html5Qrcode('reader', { experimentalFeatures: { useBarCodeDetectorIfSupported: true } });
+    await qr.start({ facingMode: 'environment' }, { fps: 12, qrbox: (w, h) => ({ width: Math.min(w - 20, 340), height: 130 }) }, t => handleScan(t), () => {});
+    $('btnCam').style.display = 'none'; $('btnStop').style.display = '';
+  } catch (e) { msg('Camera nahi khula: ' + e + ' (HTTPS page aur camera permission zaroori hai)', 'err'); }
+};
+$('btnStop').onclick = async () => { await qr.stop(); qr.clear(); $('btnStop').style.display = 'none'; $('btnCam').style.display = ''; };
+render();
+</script>
+</body>
+</html>
