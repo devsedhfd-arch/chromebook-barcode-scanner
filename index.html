@@ -93,6 +93,7 @@
 
     <div class="card" id="c-scan">
       <h2><span class="n">2</span> Devices scan karein <span class="chip" id="itemCnt">0</span></h2>
+      <div class="row" style="align-items:center;margin-bottom:6px"><span class="mut">Is school ko kitni devices deni hain?</span><input id="target" type="number" inputmode="numeric" min="0" max="500" value="20" style="width:80px;flex:none"></div>
       <div id="scanSlot-deliver"></div>
       <div id="serialBox" class="warnbox" style="display:none">
         <b id="serialMsg"></b>
@@ -362,10 +363,16 @@ async function assignSerial(v) {
   it.serial = v; it.brand = info.brand; it.model = info.model;
   S.pending = null; showPending(); addItem(it);
 }
-function addItem(it) { S.items.push(it); renderItems(); beep(true); msg('✅ ' + it.asset + ' list mein shamil (' + S.items.length + ')', 'ok'); }
+function addItem(it) {
+  S.items.push(it); renderItems(); beep(true);
+  const tg = parseInt($('target').value, 10) || 0, n = S.items.length;
+  msg(tg && n >= tg ? '🎉 Target poora: ' + n + ' / ' + tg + ' devices. Ab receiver ki details aur signature lein.' : '✅ ' + it.asset + ' list mein shamil (' + n + (tg ? ' / ' + tg : '') + ')', 'ok');
+}
 function renderItems() {
-  $('itemCnt').textContent = S.items.length;
-  $('items').innerHTML = S.items.map((it, i) => `<div class="item"><div class="t"><b class="mono">${esc(it.asset)}${it.force ? '<span class="chip" style="background:#fef7e0;color:#b06000">re-issue</span>' : ''}</b><span class="mono">${esc(it.serial)}</span><span>${esc((it.brand + ' ' + it.model).trim())}</span></div><button class="bad" data-i="${i}">✕</button></div>`).join('');
+  const tg = parseInt($('target').value, 10) || 0, n = S.items.length;
+  $('itemCnt').textContent = tg ? n + ' / ' + tg : n;
+  $('itemCnt').style.background = tg && n >= tg ? '#e6f4ea' : ''; $('itemCnt').style.color = tg && n >= tg ? '#188038' : '';
+  $('items').innerHTML = S.items.map((it, i) => ({ it, i })).reverse().map(({ it, i }) => `<div class="item"><span class="mut" style="min-width:26px">${i + 1}.</span><div class="t"><b class="mono">${esc(it.asset)}${it.force ? '<span class="chip" style="background:#fef7e0;color:#b06000">re-issue</span>' : ''}</b><span class="mono">${esc(it.serial)}</span><span>${esc((it.brand + ' ' + it.model).trim())}</span></div><button class="bad" data-i="${i}">✕</button></div>`).join('');
   $('items').querySelectorAll('button').forEach(b => b.onclick = () => { S.items.splice(+b.dataset.i, 1); renderItems(); });
 }
 
@@ -613,7 +620,7 @@ async function boot() {
     if (!S.schools.length) msg('Schools list khali hai. Sheet ke "Schools" tab mein list paste karein, ya app mein nayi school add karein.', 'warn');
   } catch (e) { msg('❌ ' + e.message, 'err'); }
 }
-setTab('deliver'); sigResize(); eRender(); schInfo(); renderItems(); boot();
+$('target').addEventListener('input', renderItems); setTab('deliver'); sigResize(); eRender(); schInfo(); renderItems(); boot();
 </script>
 </body>
 </html>
