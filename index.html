@@ -214,16 +214,22 @@ function beep(ok) {
 }
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const strict = () => $('optStrict').checked;
-const isAsset = v => /^GIGA\d+$/i.test(v);
+const isAsset = v => /^(GIGA\d+|TT[A-Z0-9_\/-]*\d)$/i.test(v);
 const isSerial = v => strict() ? /^NXHPWSJ[0-9A-Z]{12,}$/i.test(v) : true;
 
 /* ---------- api ---------- */
 async function api(action, params = {}) {
   if (!API) { setTab('set'); throw new Error('Pehle Settings mein Apps Script URL save karein'); }
   const q = new URLSearchParams(Object.assign({ action, key: KEY }, params));
-  const r = await fetch(API + (API.includes('?') ? '&' : '?') + q.toString());
-  const t = await r.text();
-  try { return JSON.parse(t); } catch (e) { throw new Error('Server ne JSON nahi diya (deployment "Anyone" access aur /exec URL check karein): ' + t.slice(0, 60)); }
+  let res;
+  for (let k = 0; k < 5; k++) {
+    const r = await fetch(API + (API.includes('?') ? '&' : '?') + q.toString());
+    const t = await r.text();
+    try { res = JSON.parse(t); } catch (e) { throw new Error('Server ne JSON nahi diya (deployment "Anyone" access aur /exec URL check karein): ' + t.slice(0, 60)); }
+    if (!(res && res.busy)) return res;
+    await new Promise(z => setTimeout(z, 1500 + k * 1000));
+  }
+  return res;
 }
 async function apiBig(act, payload) {
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -326,7 +332,12 @@ async function deliverScan(v) {
     msg('⏭️ Ignore: ' + v + ' (S/N nahi hai)', 'warn'); return;
   }
   if (isAsset(v)) return deliverAsset(v);
-  if (isSerial(v)) { msg('Pehle Asset ID (GIGA…) scan karein', 'warn'); return; }
+  // pattern na mile to bhi sheet mein dhoondein (koi bhi Asset ID format)
+  if (!/^NXHPWSJ/.test(v) && !/^\d+$/.test(v) && /^[A-Z0-9][A-Z0-9_\/-]{3,24}$/.test(v)) {
+    const f = await api('assetInfo', { asset: v });
+    if (f.ok && f.found) return deliverAsset(v);
+  }
+  if (isSerial(v)) { msg('Pehle Asset ID (GIGA… / TT…) scan karein', 'warn'); return; }
   msg('⏭️ Ignore: ' + v + ' (Asset ID ya S/N nahi hai)', 'warn');
 }
 async function deliverAsset(a) {
@@ -335,7 +346,7 @@ async function deliverAsset(a) {
   msg(a + ' check ho raha hai…', 'info');
   const r = await api('assetInfo', { asset: a });
   if (!r.ok) throw new Error(r.error);
-  if (!r.found) { beep(false); msg('❌ ' + a + ' sheet mein nahi hai', 'err'); return; }
+  if (!r.found) { S.pending = { asset: a, isNew: true }; showPending(); beep(false); return; }
   const it = { asset: a, serial: r.serial, brand: r.brand, model: r.model };
   if (r.issuedTo) {
     beep(false);
@@ -348,7 +359,7 @@ async function deliverAsset(a) {
 function showPending() {
   const p = S.pending;
   $('serialBox').style.display = p ? '' : 'none';
-  if (p) { $('serialMsg').textContent = '⚠️ ' + p.asset + ' ka Serial Number sheet mein nahi hai'; msg('Serial missing: ' + p.asset + ' ka S/N scan/capture karein', 'warn'); $('pSerial').value = ''; }
+  if (p) { $('serialMsg').textContent = p.isNew ? '🆕 ' + p.asset + ' sheet mein nahi hai. S/N scan karein, entry ban jayegi' : '⚠️ ' + p.asset + ' ka Serial Number sheet mein nahi hai'; msg('S/N scan/capture karein: ' + p.asset, 'warn'); $('pSerial').value = ''; }
 }
 $('btnPCancel').onclick = () => { S.pending = null; showPending(); msg('Cancel kiya', 'info'); };
 $('btnPSerial').onclick = () => { const v = $('pSerial').value.trim().toUpperCase(); if (v) queue = queue.then(() => assignSerial(v)).catch(e => { beep(false); msg('❌ ' + e.message, 'err'); }); };
@@ -356,6 +367,7 @@ async function assignSerial(v) {
   const it = S.pending; if (!it) return;
   msg('Serial save ho raha hai…', 'info');
   const p = { asset: it.asset, serial: v, fillDefaults: '1' };
+  if (it.isNew) p.allowNew = '1';
   let r = await api('save', p);
   if (r.conflict === 'dup_serial') { if (!confirm(r.error + '\nPhir bhi save karein?')) { msg('Save cancel', 'warn'); return; } r = await api('save', Object.assign({ force: '1' }, p)); }
   if (!r.ok) { beep(false); msg('❌ ' + r.error, 'err'); return; }
